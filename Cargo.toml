@@ -1,0 +1,50 @@
+[package]
+name = "rustymd"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Fast native Markdown viewer built with GPUI and mdhtml."
+publish = false
+
+[lib]
+name = "rustymd"
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[bin]]
+name = "rustymd"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+mdhtml = { package = "mdhtml-crate", version = "0.1.51", default-features = false }
+mdhtml2gpui = "0.1.1"
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "x11", "wayland", "runtime_shaders", "test-support"] }
+
+[profile.test]
+inherits = "release"
+debug-assertions = true
+
+[profile.release]
+lto = false
+codegen-units = 16
+
+[profile.release.package.rustymd]
+incremental = true
+
+[profile.dist]
+inherits = "release"
+lto = true
+codegen-units = 1
+incremental = false
+strip = true
+panic = "abort"
+
+[profile.dist.package.rustymd]
+incremental = false

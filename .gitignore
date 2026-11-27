@@ -1,0 +1,13 @@
+/target/
+/dist/
+Cargo.lock
+*.tar.gz
+SHA256SUMS
+meta/
+.env
+.zed/
+tags
+.DS_Store
+*.swp
+*.swo
+*~

@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GPUI_LINUX_DEPS: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - &deps
+        name: Install GPUI's system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $GPUI_LINUX_DEPS
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: AnswerDotAI/.github/actions/sccache@main
+        with:
+          r2-url: ${{ secrets.SCCACHE_R2 }}
+      - run: cargo test
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - *deps
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: AnswerDotAI/.github/actions/sccache@main
+        with:
+          r2-url: ${{ secrets.SCCACHE_R2 }}
+      - run: cargo clippy --all-targets -- -D warnings
+
+  build-linux:
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, target: linux-x86_64}
+          - {os: ubuntu-24.04-arm, target: linux-arm64}
+    runs-on: ${{ matrix.os }}
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install GPUI's system libraries and build tools
+        run: apt-get update && apt-get install -y --no-install-recommends pkg-config $GPUI_LINUX_DEPS python3
+      - uses: AnswerDotAI/.github/actions/sccache@main
+        with:
+          r2-url: ${{ secrets.SCCACHE_R2 }}
+      - run: |
+          cargo build --profile dist
+          rm -rf target/stage && mkdir -p target/stage
+          cp target/dist/rustymd assets/rustymd.png target/stage/
+          tar -C target/stage -cf - rustymd rustymd.png | gzip -9 > rustymd-${{ matrix.target }}.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.target }}
+          path: rustymd-${{ matrix.target }}.tar.gz
+
+  build-macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: AnswerDotAI/.github/actions/sccache@main
+        with:
+          r2-url: ${{ secrets.SCCACHE_R2 }}
+      - run: |
+          cargo build --profile dist
+          rm -rf target/stage && mkdir -p target/stage
+          ./packaging/macos/bundle.sh target/dist/rustymd target/stage/RustyMD.app
+          COPYFILE_DISABLE=1 tar -C target/stage -cf - RustyMD.app | gzip -9 > rustymd-macos-arm64.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-macos-arm64
+          path: rustymd-macos-arm64.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bin-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          cp install.sh dist/install.sh
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true
