@@ -130,6 +130,20 @@ fn panel_variants_respect_open_closed_and_fixed_disclosure(cx: &mut TestAppConte
     cx_open.simulate_click(summary.center(), Modifiers::default());
     cx_open.run_until_parked();
     assert!(cx_open.debug_bounds("doc-2/panel/body").is_some());
+
+    let short_h = f32::from(summary.size.height);
+    let long_doc = format!(
+        "::: {{.details}}\n### `py(code=\"{}\") -> \"ok\"`\n\nBody.\n:::\n",
+        "very_long_tool_argument_token ".repeat(12)
+    );
+    window.update(cx_open, |viewer, _, cx| { viewer.load_markdown("long.md", &long_doc); cx.notify(); }).expect("load long details");
+    cx_open.run_until_parked();
+    let long_summary = cx_open.debug_bounds("doc-3/panel/summary").expect("long summary bounds");
+    let panel = cx_open.debug_bounds("doc-3/panel").expect("long panel bounds");
+    assert!(f32::from(long_summary.size.width) <= 760. && f32::from(panel.size.width) <= 760.,
+        "long summary overflowed container: summary={long_summary:?}, panel={panel:?}");
+    assert!(f32::from(long_summary.size.height) > short_h * 1.5,
+        "expected long summary to wrap onto multiple lines: short={short_h}, long={long_summary:?}");
 }
 
 #[test]
