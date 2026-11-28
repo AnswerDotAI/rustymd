@@ -1,5 +1,5 @@
 use gpui::{App, AsyncApp};
-use rustymd::{ThemeMode, bind_keys, file_url_to_path, open_path, open_viewer_window};
+use rustymd::{ThemeMode, file_url_to_path, init_app, open_path, open_viewer_window};
 use std::{cell::RefCell, env, path::PathBuf, rc::Rc};
 
 #[derive(Default)]
@@ -35,7 +35,7 @@ fn parse_args() -> (ThemeMode, Vec<PathBuf>) {
 
 fn start_app(mode: ThemeMode, mut paths: Vec<PathBuf>, state: Rc<RefCell<LaunchState>>, cx: &mut App) {
     cx.set_global(mode);
-    bind_keys(cx);
+    init_app(cx);
     let pending = {
         let mut s = state.borrow_mut();
         s.app = Some(cx.to_async());

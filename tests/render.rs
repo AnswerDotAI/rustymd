@@ -1,8 +1,8 @@
 use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use mdhtml::{Block, Inline};
 use rustymd::{
-    Viewer, file_url_to_path, highlight::highlight_code, init_theme, open_path, open_viewer_window,
-    parse_ipynb_in, parse_markdown_in,
+    CloseWindow, OpenFile, Quit, Viewer, file_url_to_path, highlight::highlight_code, init_app,
+    init_theme, open_path, open_viewer_window, parse_ipynb_in, parse_markdown_in,
 };
 use std::path::{Path, PathBuf};
 
@@ -340,4 +340,31 @@ fn clicking_anchors_footnotes_and_local_links_navigates(cx: &mut TestAppContext)
     let titles: Vec<String> = cx.windows().into_iter().filter_map(|w| w.downcast::<Viewer>()).map(|w| w.read_with(cx, |v, _| v.title().to_string()).unwrap()).collect();
     assert!(titles.iter().any(|t| t == "other.md"), "expected other.md window, got {titles:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn lifecycle_actions_work_with_and_without_windows(cx: &mut TestAppContext) {
+    cx.update(init_app);
+    assert!(cx.update(|cx| cx.get_menus().is_some_and(|m| !m.is_empty())));
+
+    assert!(cx.update(|cx| cx.is_action_available(&Quit)));
+    assert!(cx.update(|cx| cx.is_action_available(&OpenFile)));
+    assert!(!cx.update(|cx| cx.is_action_available(&CloseWindow)));
+
+    cx.update(|cx| open_viewer_window(None, cx));
+    let window = cx.windows()[0];
+    window.update(cx, |_, window, _| {
+        window.activate_window();
+        window.refresh();
+    }).unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert!(cx.update(|cx| cx.is_action_available(&CloseWindow)));
+
+    cx.update(|cx| cx.dispatch_action(&CloseWindow));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+    assert!(cx.update(|cx| cx.is_action_available(&Quit)));
+    assert!(cx.update(|cx| cx.is_action_available(&OpenFile)));
+    assert!(!cx.update(|cx| cx.is_action_available(&CloseWindow)));
 }

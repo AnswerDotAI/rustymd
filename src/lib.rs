@@ -2,7 +2,7 @@ pub mod highlight;
 
 use gpui::{
     App, AppContext as _, Context, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
+    KeyBinding, Menu, MenuItem, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, WindowAppearance, WindowOptions, actions,
     div, hsla, point, px,
 };
@@ -18,7 +18,7 @@ use std::{
     rc::Rc,
 };
 
-actions!(rustymd, [OpenFile]);
+actions!(rustymd, [OpenFile, CloseWindow, Quit]);
 
 /// Whether the viewer follows the OS appearance or forces light/dark mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,12 +75,43 @@ pub fn init_theme(dark: bool, cx: &mut App) {
     });
 }
 
-pub fn bind_keys(cx: &mut App) {
+/// Registers application keybindings, global action handlers, and menus.
+pub fn init_app(cx: &mut App) {
     cx.bind_keys([
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-o", OpenFile, Some("Viewer")),
+        KeyBinding::new("cmd-o", OpenFile, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-w", CloseWindow, Some("Viewer")),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-q", Quit, None),
         #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-o", OpenFile, Some("Viewer")),
+        KeyBinding::new("ctrl-o", OpenFile, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-w", CloseWindow, Some("Viewer")),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-q", Quit, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &OpenFile, cx| {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select a Markdown or notebook file".into()),
+        });
+        cx.spawn(async move |cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            cx.update(|cx| open_path(&path, cx));
+        })
+        .detach();
+    });
+    cx.set_menus([
+        Menu::new("RustyMD").items([MenuItem::action("Quit RustyMD", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("Open…", OpenFile),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
     ]);
 }
 
@@ -348,23 +379,8 @@ impl Viewer {
         self.scroll_handle.set_offset(point(px(0.), px(0.)));
     }
 
-    fn on_open_file(&mut self, _: &OpenFile, _: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Select a Markdown or notebook file".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.load_path(&path);
-                window.set_window_title(this.title());
-                cx.notify();
-            });
-        })
-        .detach();
+    fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
+        window.remove_window();
     }
 }
 
@@ -387,7 +403,7 @@ impl Render for Viewer {
             .key_context("Viewer")
             .track_focus(&self.focus_handle)
             .track_scroll(&self.scroll_handle)
-            .on_action(cx.listener(Self::on_open_file))
+            .on_action(cx.listener(Self::on_close_window))
             .size_full()
             .overflow_y_scroll()
             .bg(theme.bg)

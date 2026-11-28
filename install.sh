@@ -140,6 +140,38 @@ EOF
     echo "Installed rustymd to $BIN_DIR/rustymd"
 }
 
+find_app_pids() {
+    app_bin="$1"; bin_link="$2"
+    ps -eo pid=,comm= 2>/dev/null | awk -v a="$app_bin" -v b="$bin_link" '
+        {
+            pid = $1
+            sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+            if ($0 == a || $0 == b) print pid
+        }
+    ' || true
+}
+
+stop_macos_app() {
+    app_bin="$1/Contents/MacOS/rustymd"; bin_link="$2"
+    pids=$(find_app_pids "$app_bin" "$bin_link")
+    [ -n "$pids" ] || return 0
+
+    # shellcheck disable=SC2086
+    kill $pids 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 20 ] && [ -n "$(find_app_pids "$app_bin" "$bin_link")" ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+
+    pids=$(find_app_pids "$app_bin" "$bin_link")
+    if [ -n "$pids" ]; then
+        # shellcheck disable=SC2086
+        kill -9 $pids 2>/dev/null || true
+    fi
+    echo "Stopped running RustyMD for upgrade."
+}
+
 install_macos_app() {
     app_src="$1"
     if [ -n "$APP_DIR" ]; then
@@ -157,6 +189,8 @@ install_macos_app() {
     staged_app="$new_app"
     cp -R "$app_src" "$new_app"
 
+    stop_macos_app "$dest" "$BIN_DIR/rustymd"
+
     # Move existing bundle out first so mv never nests RustyMD.app inside RustyMD.app.
     if [ -e "$dest" ]; then mv "$dest" "$old_app"; fi
     if mv "$new_app" "$dest"; then
@@ -171,6 +205,11 @@ install_macos_app() {
     ln -s "$dest/Contents/MacOS/rustymd" "$staged"
     mv -f "$staged" "$BIN_DIR/rustymd"
     staged=""
+
+    lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [ -x "$lsregister" ]; then
+        "$lsregister" -f "$dest" >/dev/null 2>&1 || true
+    fi
 
     warn_path
     echo "Installed RustyMD.app to $dest and linked $BIN_DIR/rustymd"
