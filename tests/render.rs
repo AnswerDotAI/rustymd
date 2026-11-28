@@ -2,7 +2,7 @@ use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use mdhtml::{Block, Inline};
 use rustymd::{
     Viewer, file_url_to_path, highlight::highlight_code, init_theme, open_path, open_viewer_window,
-    parse_markdown_in,
+    parse_ipynb_in, parse_markdown_in,
 };
 use std::path::{Path, PathBuf};
 
@@ -226,4 +226,104 @@ fn open_path_reuses_empty_window_then_opens_new_window(cx: &mut TestAppContext) 
     cx.update(|cx| open_path(Path::new("/nonexistent-second.md"), cx));
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 2);
+}
+
+#[gpui::test]
+fn viewer_renders_ipynb_and_reports_invalid_ipynb(cx: &mut TestAppContext) {
+    cx.update(|cx| init_theme(false, cx));
+    let nb = r###"{
+        "cells": [
+            {"id": "m1", "cell_type": "markdown", "metadata": {},
+             "source": "## Section\n\n![att](attachment:a.png)\n\n![rel](assets/rustymd.png)",
+             "attachments": {"a.png": {"image/png": "iVBORw0KGgo="}}},
+            {"id": "c1", "cell_type": "code", "metadata": {}, "source": "print(42)",
+             "outputs": [{"output_type": "stream", "name": "stdout", "text": "42\n"}]},
+            {"id": "p1", "cell_type": "code", "metadata": {"solveit_ai": true}, "source": "%%prompt\nHi",
+             "outputs": [{"output_type": "display_data", "metadata": {},
+                          "data": {"text/markdown": "Hello\n\n```json {.tool}\n{\"id\":\"t1\",\"name\":\"f\",\"args\":{},\"result\":\"ok\"}\n```"}}]}
+        ],
+        "metadata": {"kernelspec": {"language": "python"}}, "nbformat": 4, "nbformat_minor": 5
+    }"###;
+    let doc = parse_ipynb_in(nb, Some(Path::new(env!("CARGO_MANIFEST_DIR")))).expect("parse ipynb");
+    let mut imgs = Vec::new();
+    let _ = doc.clone().map_urls(&mut |u, is_img| { if is_img { imgs.push(u.to_string()); } Ok::<_, ()>(None) });
+    assert!(imgs.iter().any(|u| u.starts_with("data:image/png;base64,")), "got {imgs:?}");
+    assert!(imgs.iter().any(|u| Path::new(u).is_absolute() && u.ends_with("assets/rustymd.png") && Path::new(u).exists()), "got {imgs:?}");
+    assert!(parse_ipynb_in("{not json", None).is_err() && parse_ipynb_in("{}", None).is_err());
+
+    let dir = std::env::temp_dir().join(format!("rustymd-ipynb-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let (valid, broken) = (dir.join("sample.ipynb"), dir.join("broken.ipynb"));
+    std::fs::write(&valid, nb).expect("write valid ipynb");
+    std::fs::write(&broken, "{broken").expect("write invalid ipynb");
+
+    let window = cx.add_window(|_, cx| Viewer::from_path(&valid, cx));
+    let cx = &mut VisualTestContext::from_window(*window, cx);
+    cx.run_until_parked();
+    assert!(window.read_with(cx, |v, _| v.error().map(str::to_string)).expect("read viewer").is_none());
+    for sel in ["doc-0/heading", "doc-0/code", "doc-0/div", "doc-0/panel", "doc-0/figure"] {
+        assert!(cx.debug_bounds(sel).is_some(), "ipynb missing {sel}");
+    }
+
+    window.update(cx, |v, _, cx| { v.load_path(&broken); cx.notify(); }).expect("load broken ipynb");
+    cx.run_until_parked();
+    let err = window.read_with(cx, |v, _| v.error().map(str::to_string)).expect("read broken viewer");
+    assert!(err.as_deref().is_some_and(|m| m.contains("broken.ipynb")), "got {err:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn clicking_anchors_footnotes_and_local_links_navigates(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    cx.update(|cx| init_theme(false, cx));
+    let dir = std::env::temp_dir().join(format!("rustymd-anchors-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let (main_md, other_md) = (dir.join("main.md"), dir.join("other.md"));
+    let filler = (0..40).map(|i| format!("Filler paragraph {i}.\n")).collect::<Vec<_>>().join("\n");
+    let src = format!(
+        "::: {{#p-ref}}\n[@sec-target]\n:::\n\n[^n1]\n\n::: {{#p-local}}\n[Other](./other.md)\n:::\n\n{filler}\n::: note\n## Target {{#sec-target}}\n:::\n\n[^n1]: Footnote body.\n"
+    );
+    std::fs::write(&main_md, src).expect("write main.md");
+    std::fs::write(&other_md, "# Other\n").expect("write other.md");
+
+    let window = cx.add_window(|_, cx| Viewer::from_path(&main_md, cx));
+    let cx = &mut VisualTestContext::from_window(*window, cx);
+    cx.run_until_parked();
+
+    let scroll_y = |cx: &mut VisualTestContext| -> f32 {
+        window.read_with(cx, |v, _| -f32::from(v.scroll_handle().offset().y)).unwrap()
+    };
+    let anchor = |cx: &mut VisualTestContext, id: &str| -> Bounds<Pixels> {
+        window.read_with(cx, |v, _| v.anchors().get(id)).unwrap().unwrap_or_else(|| panic!("missing anchor {id}"))
+    };
+    assert_eq!(scroll_y(cx), 0.);
+
+    // Click cross-reference link -> scrolls down to nested `#sec-target`.
+    let b = anchor(cx, "p-ref");
+    cx.simulate_click(b.origin + point(px(10.), b.size.height / 2.), Modifiers::default());
+    cx.run_until_parked();
+    assert!(scroll_y(cx) > 100., "expected scroll after #sec-target click, got {}", scroll_y(cx));
+
+    // Reset to top, click footnote marker -> scrolls to footnote, then click backlink -> returns near top.
+    window.update(cx, |v, w, _| { v.scroll_handle().set_offset(point(px(0.), px(0.))); w.refresh(); }).unwrap();
+    cx.run_until_parked();
+    let b = anchor(cx, "fnref-n1");
+    cx.simulate_click(b.origin + point(px(8.), b.size.height / 2.), Modifiers::default());
+    cx.run_until_parked();
+    let fn_y = scroll_y(cx);
+    assert!(fn_y > 100., "expected scroll after footnote click, got {fn_y}");
+
+    let back = cx.debug_bounds("doc-0/footnotes/back").unwrap().center();
+    cx.simulate_click(back, Modifiers::default());
+    cx.run_until_parked();
+    assert!(scroll_y(cx) < fn_y / 2., "expected backlink scroll up from {fn_y}, got {}", scroll_y(cx));
+
+    // Click relative local `.md` link -> opens `other.md` in a new window.
+    let b = anchor(cx, "p-local");
+    cx.simulate_click(b.origin + point(px(10.), b.size.height / 2.), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    let titles: Vec<String> = cx.windows().into_iter().filter_map(|w| w.downcast::<Viewer>()).map(|w| w.read_with(cx, |v, _| v.title().to_string()).unwrap()).collect();
+    assert!(titles.iter().any(|t| t == "other.md"), "expected other.md window, got {titles:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

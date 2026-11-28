@@ -115,12 +115,12 @@ install_linux() {
 [Desktop Entry]
 Type=Application
 Name=RustyMD
-Comment=Fast native Markdown viewer
+Comment=Fast native Markdown and Jupyter notebook viewer
 Exec=$BIN_DIR/rustymd %f
 Icon=$icon_value
 Terminal=false
 Categories=Utility;TextTools;
-MimeType=text/markdown;text/x-markdown;
+MimeType=text/markdown;text/x-markdown;application/x-ipynb+json;
 StartupWMClass=rustymd
 EOF
 

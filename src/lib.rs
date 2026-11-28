@@ -10,10 +10,12 @@ use mdhtml::{
     Document, Options, parse,
     resolve::{BakeOptions, RefsMode, bake_document},
 };
-use mdhtml2gpui::{Style, mdhtml2gpui};
+use mdhtml2gpui::{Anchors, Style, mdhtml2gpui_anchored};
+use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 actions!(rustymd, [OpenFile]);
@@ -68,6 +70,7 @@ pub fn init_theme(dark: bool, cx: &mut App) {
     cx.set_global(Style {
         mono_font,
         highlight: Some(highlight::highlighter(dark)),
+        on_link: Some(Rc::new(handle_link)),
         ..if dark { Style::dark() } else { Style::default() }
     });
 }
@@ -99,6 +102,19 @@ pub fn parse_markdown_in(src: &str, base_dir: Option<&Path>) -> Document {
 
 pub fn parse_markdown(src: &str) -> Document {
     parse_markdown_in(src, None)
+}
+
+/// Converts a Jupyter notebook or SolveIt dialog (`.ipynb` JSON) to Markdown with `aihist` and bakes it.
+pub fn parse_ipynb_in(src: &str, base_dir: Option<&Path>) -> Result<Document, String> {
+    let nb: Value = serde_json::from_str(src).map_err(|e| format!("invalid notebook JSON: {e}"))?;
+    if !nb.is_object() || !nb["cells"].is_array() {
+        return Err("missing top-level `cells` array".into());
+    }
+    let lang = nb["metadata"]["kernelspec"]["language"].as_str()
+        .or_else(|| nb["metadata"]["language_info"]["name"].as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("python");
+    Ok(parse_markdown_in(&aihist::dlg2md_nb(&nb, lang, false, false), base_dir))
 }
 
 /// Decodes a `file://` URL (such as macOS Finder "Open With..." URLs) into a local path.
@@ -179,7 +195,42 @@ pub fn open_path(path: &Path, cx: &mut App) {
     cx.activate(true);
 }
 
-fn read_path(path: &Path) -> (String, String, Option<PathBuf>, Option<SharedString>) {
+fn is_ipynb(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ipynb"))
+}
+
+fn is_viewer_file(path: &Path) -> bool {
+    is_ipynb(path)
+        || path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+}
+
+fn handle_link(url: &str, window: &mut Window, cx: &mut App) {
+    if let Some(id) = url.strip_prefix('#') {
+        if let Some(view) = window.root::<Viewer>().flatten() {
+            view.read(cx).scroll_to_anchor(id, window);
+        }
+        return;
+    }
+    if let Some(path) = file_url_to_path(url).filter(|p| is_viewer_file(p)) {
+        open_path(&path, cx);
+        return;
+    }
+    if !url.contains("://") && !url.starts_with("mailto:") {
+        let path_part = url.split(['#', '?']).next().unwrap_or(url);
+        let resolved = if Path::new(path_part).is_absolute() {
+            Some(PathBuf::from(path_part))
+        } else {
+            window.root::<Viewer>().flatten().and_then(|v| v.read(cx).base_dir.as_ref().map(|d| d.join(path_part)))
+        };
+        if let Some(path) = resolved.filter(|p| is_viewer_file(p)) {
+            open_path(&path, cx);
+            return;
+        }
+    }
+    cx.open_url(url);
+}
+
+fn read_path(path: &Path) -> (String, Document, Option<PathBuf>, Option<SharedString>) {
     let title = path.file_name().and_then(|n| n.to_str()).unwrap_or("RustyMD").to_string();
     let base_dir = fs::canonicalize(path)
         .ok()
@@ -189,15 +240,19 @@ fn read_path(path: &Path) -> (String, String, Option<PathBuf>, Option<SharedStri
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf);
     match fs::read_to_string(path) {
-        Ok(src) => (title, src, base_dir, None),
-        Err(err) => (title, String::new(), None, Some(format!("Could not read {}: {err}", path.display()).into())),
+        Ok(src) if is_ipynb(path) => match parse_ipynb_in(&src, base_dir.as_deref()) {
+            Ok(doc) => (title, doc, base_dir, None),
+            Err(err) => (title, parse_markdown(""), base_dir, Some(format!("Could not read {}: {err}", path.display()).into())),
+        },
+        Ok(src) => (title, parse_markdown_in(&src, base_dir.as_deref()), base_dir, None),
+        Err(err) => (title, parse_markdown(""), base_dir, Some(format!("Could not read {}: {err}", path.display()).into())),
     }
 }
 
 const EMPTY_HINT: &str = if cfg!(target_os = "macos") {
-    "Open a Markdown file with Cmd+O or pass a file path on the command line."
+    "Open a Markdown or notebook file with Cmd+O or pass a file path on the command line."
 } else {
-    "Open a Markdown file with Ctrl+O or pass a file path on the command line."
+    "Open a Markdown or notebook file with Ctrl+O or pass a file path on the command line."
 };
 
 /// Read-only Markdown viewer backed by `mdhtml2gpui`.
@@ -208,28 +263,30 @@ pub struct Viewer {
     doc_id: SharedString,
     title: SharedString,
     doc: Document,
+    base_dir: Option<PathBuf>,
+    anchors: Rc<Anchors>,
     error: Option<SharedString>,
     empty: bool,
 }
 
 impl Viewer {
     pub fn empty(cx: &mut Context<Self>) -> Self {
-        Self::new("RustyMD", EMPTY_HINT, None, None, true, cx)
+        Self::from_doc("RustyMD", parse_markdown(EMPTY_HINT), None, None, true, cx)
     }
 
     pub fn from_markdown(title: impl Into<SharedString>, src: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(title, src, None, None, false, cx)
+        Self::from_doc(title, parse_markdown(src), None, None, false, cx)
     }
 
     pub fn from_path(path: impl AsRef<Path>, cx: &mut Context<Self>) -> Self {
-        let (title, src, base_dir, error) = read_path(path.as_ref());
-        Self::new(title, &src, base_dir.as_deref(), error, false, cx)
+        let (title, doc, base_dir, error) = read_path(path.as_ref());
+        Self::from_doc(title, doc, base_dir, error, false, cx)
     }
 
-    fn new(
+    fn from_doc(
         title: impl Into<SharedString>,
-        src: &str,
-        base_dir: Option<&Path>,
+        doc: Document,
+        base_dir: Option<PathBuf>,
         error: Option<SharedString>,
         empty: bool,
         cx: &mut Context<Self>,
@@ -240,7 +297,9 @@ impl Viewer {
             generation: 0,
             doc_id: "doc-0".into(),
             title: title.into(),
-            doc: parse_markdown_in(src, base_dir),
+            doc,
+            base_dir,
+            anchors: Rc::default(),
             error,
             empty,
         }
@@ -250,26 +309,40 @@ impl Viewer {
 
     pub fn scroll_handle(&self) -> &ScrollHandle { &self.scroll_handle }
 
+    pub fn anchors(&self) -> &Rc<Anchors> { &self.anchors }
+
     pub fn title(&self) -> &str { self.title.as_ref() }
 
     pub fn is_empty(&self) -> bool { self.empty }
 
     pub fn error(&self) -> Option<&str> { self.error.as_deref() }
 
+    pub fn scroll_to_anchor(&self, id: &str, window: &mut Window) -> bool {
+        let Some(b) = self.anchors.get(id) else { return false };
+        let scroll = &self.scroll_handle;
+        let min_y = (-scroll.max_offset().y).min(px(0.));
+        let y = (scroll.offset().y + scroll.bounds().top() - b.top() + px(16.)).clamp(min_y, px(0.));
+        scroll.set_offset(point(scroll.offset().x, y));
+        window.refresh();
+        true
+    }
+
     pub fn load_markdown(&mut self, title: impl Into<SharedString>, src: &str) {
-        self.set_document(title, src, None, None);
+        self.set_doc(title, parse_markdown(src), None, None);
     }
 
     pub fn load_path(&mut self, path: &Path) {
-        let (title, src, base_dir, error) = read_path(path);
-        self.set_document(title, &src, base_dir.as_deref(), error);
+        let (title, doc, base_dir, error) = read_path(path);
+        self.set_doc(title, doc, base_dir, error);
     }
 
-    fn set_document(&mut self, title: impl Into<SharedString>, src: &str, base_dir: Option<&Path>, error: Option<SharedString>) {
+    fn set_doc(&mut self, title: impl Into<SharedString>, doc: Document, base_dir: Option<PathBuf>, error: Option<SharedString>) {
         self.generation += 1;
         self.doc_id = format!("doc-{}", self.generation).into();
         self.title = title.into();
-        self.doc = parse_markdown_in(src, base_dir);
+        self.doc = doc;
+        self.base_dir = base_dir;
+        self.anchors = Rc::default();
         self.error = error;
         self.empty = false;
         self.scroll_handle.set_offset(point(px(0.), px(0.)));
@@ -280,7 +353,7 @@ impl Viewer {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select a Markdown file".into()),
+            prompt: Some("Select a Markdown or notebook file".into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
@@ -299,8 +372,15 @@ impl Render for Viewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         let content = match &self.error {
-            Some(err) => div().id("error").text_color(hsla(0., 0.75, 0.5, 1.)).child(err.clone()).into_any_element(),
-            None => mdhtml2gpui(self.doc_id.clone(), &self.doc, cx).into_any_element(),
+            Some(err) => {
+                self.anchors = Rc::default();
+                div().id("error").text_color(hsla(0., 0.75, 0.5, 1.)).child(err.clone()).into_any_element()
+            }
+            None => {
+                let (el, anchors) = mdhtml2gpui_anchored(self.doc_id.clone(), &self.doc, cx);
+                self.anchors = anchors;
+                el.into_any_element()
+            }
         };
         div()
             .id("viewer")
