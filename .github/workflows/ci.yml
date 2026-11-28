@@ -25,7 +25,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $GPUI_LINUX_DEPS
       - uses: dtolnay/rust-toolchain@stable
-      - uses: AnswerDotAI/.github/actions/sccache@main
+      - uses: AnswerDotAI/workflows/sccache@master
         with:
           r2-url: ${{ secrets.SCCACHE_R2 }}
       - run: cargo test
@@ -38,7 +38,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: AnswerDotAI/.github/actions/sccache@main
+      - uses: AnswerDotAI/workflows/sccache@master
         with:
           r2-url: ${{ secrets.SCCACHE_R2 }}
       - run: cargo clippy --all-targets -- -D warnings
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install GPUI's system libraries and build tools
         run: apt-get update && apt-get install -y --no-install-recommends pkg-config $GPUI_LINUX_DEPS python3
-      - uses: AnswerDotAI/.github/actions/sccache@main
+      - uses: AnswerDotAI/workflows/sccache@master
         with:
           r2-url: ${{ secrets.SCCACHE_R2 }}
       - run: |
@@ -75,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: AnswerDotAI/.github/actions/sccache@main
+      - uses: AnswerDotAI/workflows/sccache@master
         with:
           r2-url: ${{ secrets.SCCACHE_R2 }}
       - run: |
