@@ -34,15 +34,17 @@ This builds with `--profile release` and installs the binary with desktop integr
 ```sh
 rustymd path/to/file.md
 rustymd first.md second.md
+rustymd --dark demo.md
 rustymd
 ```
 
-Passing one or more paths opens one window per file. Running `rustymd` with no arguments opens an empty window.
+Passing one or more paths opens one window per file. Running `rustymd` with no arguments opens an empty window. Pass `--dark` or `--light` to override the system appearance.
 
 - Press `Cmd+O` on macOS (`Ctrl+O` on Linux) to choose a Markdown file.
 - Open `.md` or `.markdown` files from macOS Finder ("Open With...") or your Linux launcher. On macOS, clicking the Dock icon reopens a window when none are open.
 - Light and dark themes follow the system appearance and update live when it changes.
-- Document rendering follows [mdhtml2gpui](https://github.com/AnswerDotAI/mdhtml2gpui): numbered headings, tables, callouts, interactive collapsible `details` panels, footnotes, bibliographies, cross-references, definition lists, figures, and images. Math and raw format blocks currently show as muted monospace source. Code blocks render plain without syntax highlighting yet.
+- Fenced code blocks highlight with `lumis` (VS Code light and dark themes) across 17 languages (`rust`, `python`, `bash`, `javascript`, `typescript`, `tsx`, `json`, `toml`, `yaml`, `html`, `css`, `markdown`, `sql`, `c`, `go`, `diff`).
+- Document rendering follows [mdhtml2gpui](https://github.com/AnswerDotAI/mdhtml2gpui): numbered headings, cross-references, tables, callouts, interactive collapsible `::: details` panels, footnotes, bibliographies, definition lists, figures, and relative local images. Run `rustymd demo.md` to preview all supported features. Math and raw format blocks currently show as muted monospace source.
 
 ## Development
 

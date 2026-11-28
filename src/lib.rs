@@ -1,10 +1,15 @@
+pub mod highlight;
+
 use gpui::{
     App, AppContext as _, Context, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, PathPromptOptions, Render, SharedString,
+    KeyBinding, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, WindowAppearance, WindowOptions, actions,
-    div, hsla, px,
+    div, hsla, point, px,
 };
-use mdhtml::{Document, Options, parse};
+use mdhtml::{
+    Document, Options, parse,
+    resolve::{BakeOptions, RefsMode, bake_document},
+};
 use mdhtml2gpui::{Style, mdhtml2gpui};
 use std::{
     fs,
@@ -12,6 +17,17 @@ use std::{
 };
 
 actions!(rustymd, [OpenFile]);
+
+/// Whether the viewer follows the OS appearance or forces light/dark mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Global for ThemeMode {}
 
 /// Page colours and body font inherited by rendered Markdown.
 pub struct Theme {
@@ -24,6 +40,14 @@ impl Global for Theme {}
 
 pub fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
+}
+
+fn resolve_dark(appearance: WindowAppearance, cx: &App) -> bool {
+    match cx.try_global::<ThemeMode>().copied().unwrap_or_default() {
+        ThemeMode::System => is_dark(appearance),
+        ThemeMode::Light => false,
+        ThemeMode::Dark => true,
+    }
 }
 
 fn installed_font(names: &[&str], cx: &App) -> SharedString {
@@ -41,7 +65,11 @@ pub fn init_theme(dark: bool, cx: &mut App) {
         (hsla(0., 0., 1., 1.), hsla(0.61, 0.15, 0.15, 1.))
     };
     cx.set_global(Theme { font, bg, fg });
-    cx.set_global(Style { mono_font, ..if dark { Style::dark() } else { Style::default() } });
+    cx.set_global(Style {
+        mono_font,
+        highlight: Some(highlight::highlighter(dark)),
+        ..if dark { Style::dark() } else { Style::default() }
+    });
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -53,8 +81,24 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Parses Markdown with `mdhtml`, bakes cross-references and numbering leniently, and resolves
+/// relative image URLs against `base_dir` when provided.
+pub fn parse_markdown_in(src: &str, base_dir: Option<&Path>) -> Document {
+    let mut doc = parse(src, &Options { implicit_figures: true, ..Default::default() });
+    let _ = bake_document(&mut doc, &BakeOptions { refs: RefsMode::Lenient, ..Default::default() });
+    if let Some(dir) = base_dir {
+        let _ = doc.map_urls(&mut |url, is_image| {
+            if !is_image || url.starts_with("data:") || url.contains("://") || Path::new(url).is_absolute() {
+                return Ok::<_, ()>(None);
+            }
+            Ok(Some(dir.join(url).to_string_lossy().into_owned()))
+        });
+    }
+    doc
+}
+
 pub fn parse_markdown(src: &str) -> Document {
-    parse(src, &Options { implicit_figures: true, ..Default::default() })
+    parse_markdown_in(src, None)
 }
 
 /// Decodes a `file://` URL (such as macOS Finder "Open With..." URLs) into a local path.
@@ -88,11 +132,13 @@ pub fn open_viewer_window(path: Option<&Path>, cx: &mut App) {
     cx.open_window(
         WindowOptions { app_id: Some("rustymd".into()), ..WindowOptions::default() },
         move |window, cx| {
-            init_theme(is_dark(window.appearance()), cx);
+            init_theme(resolve_dark(window.appearance(), cx), cx);
             window
                 .observe_window_appearance(|window, cx| {
-                    init_theme(is_dark(window.appearance()), cx);
-                    window.refresh();
+                    if cx.try_global::<ThemeMode>().copied().unwrap_or_default() == ThemeMode::System {
+                        init_theme(is_dark(window.appearance()), cx);
+                        window.refresh();
+                    }
                 })
                 .detach();
             let view = cx.new(|cx| match &path {
@@ -133,11 +179,18 @@ pub fn open_path(path: &Path, cx: &mut App) {
     cx.activate(true);
 }
 
-fn read_path(path: &Path) -> (String, String, Option<SharedString>) {
+fn read_path(path: &Path) -> (String, String, Option<PathBuf>, Option<SharedString>) {
     let title = path.file_name().and_then(|n| n.to_str()).unwrap_or("RustyMD").to_string();
+    let base_dir = fs::canonicalize(path)
+        .ok()
+        .as_deref()
+        .unwrap_or(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
     match fs::read_to_string(path) {
-        Ok(src) => (title, src, None),
-        Err(err) => (title, String::new(), Some(format!("Could not read {}: {err}", path.display()).into())),
+        Ok(src) => (title, src, base_dir, None),
+        Err(err) => (title, String::new(), None, Some(format!("Could not read {}: {err}", path.display()).into())),
     }
 }
 
@@ -150,6 +203,7 @@ const EMPTY_HINT: &str = if cfg!(target_os = "macos") {
 /// Read-only Markdown viewer backed by `mdhtml2gpui`.
 pub struct Viewer {
     focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
     generation: usize,
     doc_id: SharedString,
     title: SharedString,
@@ -160,37 +214,41 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn empty(cx: &mut Context<Self>) -> Self {
-        Self::new("RustyMD", EMPTY_HINT, None, true, cx)
+        Self::new("RustyMD", EMPTY_HINT, None, None, true, cx)
     }
 
     pub fn from_markdown(title: impl Into<SharedString>, src: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(title, src, None, false, cx)
+        Self::new(title, src, None, None, false, cx)
     }
 
     pub fn from_path(path: impl AsRef<Path>, cx: &mut Context<Self>) -> Self {
-        let (title, src, error) = read_path(path.as_ref());
-        Self::new(title, &src, error, false, cx)
+        let (title, src, base_dir, error) = read_path(path.as_ref());
+        Self::new(title, &src, base_dir.as_deref(), error, false, cx)
     }
 
     fn new(
         title: impl Into<SharedString>,
         src: &str,
+        base_dir: Option<&Path>,
         error: Option<SharedString>,
         empty: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
             generation: 0,
             doc_id: "doc-0".into(),
             title: title.into(),
-            doc: parse_markdown(src),
+            doc: parse_markdown_in(src, base_dir),
             error,
             empty,
         }
     }
 
     pub fn focus_handle(&self) -> &FocusHandle { &self.focus_handle }
+
+    pub fn scroll_handle(&self) -> &ScrollHandle { &self.scroll_handle }
 
     pub fn title(&self) -> &str { self.title.as_ref() }
 
@@ -199,21 +257,22 @@ impl Viewer {
     pub fn error(&self) -> Option<&str> { self.error.as_deref() }
 
     pub fn load_markdown(&mut self, title: impl Into<SharedString>, src: &str) {
-        self.set_document(title, src, None);
+        self.set_document(title, src, None, None);
     }
 
     pub fn load_path(&mut self, path: &Path) {
-        let (title, src, error) = read_path(path);
-        self.set_document(title, &src, error);
+        let (title, src, base_dir, error) = read_path(path);
+        self.set_document(title, &src, base_dir.as_deref(), error);
     }
 
-    fn set_document(&mut self, title: impl Into<SharedString>, src: &str, error: Option<SharedString>) {
+    fn set_document(&mut self, title: impl Into<SharedString>, src: &str, base_dir: Option<&Path>, error: Option<SharedString>) {
         self.generation += 1;
         self.doc_id = format!("doc-{}", self.generation).into();
         self.title = title.into();
-        self.doc = parse_markdown(src);
+        self.doc = parse_markdown_in(src, base_dir);
         self.error = error;
         self.empty = false;
+        self.scroll_handle.set_offset(point(px(0.), px(0.)));
     }
 
     fn on_open_file(&mut self, _: &OpenFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -247,6 +306,7 @@ impl Render for Viewer {
             .id("viewer")
             .key_context("Viewer")
             .track_focus(&self.focus_handle)
+            .track_scroll(&self.scroll_handle)
             .on_action(cx.listener(Self::on_open_file))
             .size_full()
             .overflow_y_scroll()

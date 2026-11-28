@@ -10,11 +10,21 @@ Install Rust `stable` through `rustup`. This repo does not commit `rust-toolchai
 ## Commands
 
 ```bash
-cargo run -- path/to/file.md
+cargo run -- demo.md
+cargo run -- --dark demo.md
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --features gdp -- -D warnings
 cargo build --profile dist
 ./install.sh --local
+```
+
+Run off-screen UI and screenshot checks with `fastgpui` (`gdp` feature, omitted from default and `dist` builds):
+
+```python
+from fastgpui import GDP
+with GDP.launch('~/aai-ws/rustymd', 'demo.md') as app:
+    app.screenshot()
 ```
 
 ## Build profiles
@@ -25,7 +35,7 @@ Never commit a `Cargo.lock` generated inside `~/aai-ws` while workspace `[patch.
 
 ## Layout
 
-`src/lib.rs` holds the read-only GPUI viewer (`Viewer`), theme initialization, and Markdown parsing via `mdhtml` and `mdhtml2gpui`. `src/main.rs` reads CLI arguments, configures keybindings, and opens the window. Integration tests live in `tests/`.
+`src/lib.rs` holds the read-only GPUI viewer (`Viewer`), theme initialization, cross-reference baking, and relative image resolution. `src/highlight.rs` maps `lumis` syntax tokens to GPUI `HighlightStyle` spans. `src/main.rs` parses CLI arguments (`--dark`, `--light`, file paths), configures keybindings, handles macOS Finder `file://` URLs, and serves optional `fastgpui` (`gdp`) commands. `demo.md` exercises all supported rendering features. Integration tests live in `tests/`.
 
 ## Release
 

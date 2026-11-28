@@ -17,11 +17,35 @@ name = "rustymd"
 path = "src/main.rs"
 test = false
 
+[features]
+gdp = ["dep:fastgpui", "dep:serde_json"]
+
 [dependencies]
+fastgpui = { version = "0.1.0", optional = true }
 gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+lumis = { version = "0.12", default-features = false, features = [
+    "lang-bash",
+    "lang-c",
+    "lang-css",
+    "lang-diff",
+    "lang-go",
+    "lang-html",
+    "lang-javascript",
+    "lang-json",
+    "lang-markdown",
+    "lang-markdown-inline",
+    "lang-python",
+    "lang-rust",
+    "lang-sql",
+    "lang-toml",
+    "lang-tsx",
+    "lang-typescript",
+    "lang-yaml",
+] }
 mdhtml = { package = "mdhtml-crate", version = "0.1.51", default-features = false }
-mdhtml2gpui = "0.1.1"
+mdhtml2gpui = "0.1.2"
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["test-support"] }
